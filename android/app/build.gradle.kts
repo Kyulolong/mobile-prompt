@@ -20,7 +20,7 @@ android {
         applicationId = "com.teaminpact.mobileprompt"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3 // 2 = 1.3.0; 1 was burned by the first 1.0.0 upload to Play
+        versionCode = 4 // 3 = first 1.4.0 test build; 2 = 1.3.0; 1 was burned by the first 1.0.0 upload to Play
         // Kept in step with iOS (1.3.0) so both stores ship the same feature set under one number.
         versionName = "1.4.0"
         // 64-bit only: the Korean speech model alone is 120 MB in memory,
