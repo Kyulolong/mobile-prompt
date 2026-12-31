@@ -111,6 +111,8 @@ class EngineGoldenTest {
             maxReseekCandidates = o.optInt("maxReseekCandidates", d.maxReseekCandidates),
             backwardPenalty = o.optDouble("backwardPenalty", d.backwardPenalty),
             forwardPenalty = o.optDouble("forwardPenalty", d.forwardPenalty),
+            tailQueryJamo = o.optInt("tailQueryJamo", d.tailQueryJamo),
+            tailAccept = o.optDouble("tailAccept", d.tailAccept),
         )
     }
 }

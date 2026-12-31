@@ -22,6 +22,15 @@ data class AlignConfig(
     /** gentle per-jamo cost for matches far ahead (anti-teleport) */
     val forwardPenalty: Double = 0.05,
     /**
+     * When the full query misses, retry with only its last N jamo (0 = off).
+     * One badly misheard phrase otherwise poisons every query until it scrolls
+     * out of the maxQueryJamo window, freezing the cursor for seconds while the
+     * recognizer is already hearing the reader correctly again.
+     */
+    val tailQueryJamo: Int = 0,
+    /** max normalized edit distance for that short retry (stricter than accept) */
+    val tailAccept: Double = 0.3,
+    /**
      * Android extension (off = exact web/iOS behavior): when no spoken word
      * matches a script token exactly, re-seek by voting with jamo n-grams.
      * Needed for recognizers that output Korean without word spacing.
@@ -177,6 +186,12 @@ class Aligner(val script: PreparedScript, val cfg: AlignConfig = AlignConfig()) 
             return AlignResult(token, moved = true, lost = false, confidence = 1 - norm)
         }
 
+        val tail = matchTail(query)
+        if (tail != null) {
+            accept(tail.token, tail.absEnd, now)
+            return AlignResult(tail.token, moved = true, lost = false, confidence = 1 - tail.norm)
+        }
+
         // miss
         lostCount++
         if (lostCount >= cfg.lostThreshold) {
@@ -193,6 +208,25 @@ class Aligner(val script: PreparedScript, val cfg: AlignConfig = AlignConfig()) 
             lost = lostCount >= cfg.lostThreshold,
             confidence = maxOf(0.0, 1 - norm),
         )
+    }
+
+    /**
+     * Second chance for a query whose OLDER part was misheard: match just the
+     * newest jamo, near the cursor. A short query is weaker evidence, so it must
+     * match more cleanly and may only move the cursor forward.
+     */
+    private fun matchTail(query: String): Jump? {
+        val n = cfg.tailQueryJamo
+        if (n <= 0 || query.length <= n) return null
+        val jamo = script.jamo
+        val jamoToToken = script.jamoToToken
+        val start = maxOf(0, cursorJamo - cfg.back)
+        val end = minOf(jamo.length, cursorJamo + n * 2 + cfg.forwardBase)
+        val match = fuzzyMatchEnd(query.substring(query.length - n), jamo.substring(start, end), cursorJamo - start, cfg.backwardPenalty, cfg.forwardPenalty)
+        val norm = match.dist.toDouble() / n
+        val absEnd = start + match.consumed // exclusive
+        if (match.consumed == 0 || norm > cfg.tailAccept || absEnd <= cursorJamo) return null
+        return Jump(jamoToToken[minOf(absEnd - 1, jamoToToken.size - 1)], absEnd, norm)
     }
 
     private fun accept(token: Int, absEnd: Int, now: Double) {

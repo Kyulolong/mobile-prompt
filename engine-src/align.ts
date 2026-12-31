@@ -28,6 +28,14 @@ export interface AlignConfig {
   maxReseekCandidates: number;
   backwardPenalty: number; // per-jamo cost for matches behind the cursor (anti-backward-jitter)
   forwardPenalty: number; // gentle per-jamo cost for matches far ahead (anti-teleport)
+  /**
+   * When the full query misses, retry with only its last N jamo (0 = off).
+   * One badly misheard phrase otherwise poisons every query until it scrolls
+   * out of the maxQueryJamo window, freezing the cursor for seconds while the
+   * recognizer is already hearing the reader correctly again.
+   */
+  tailQueryJamo: number;
+  tailAccept: number; // max normalized edit distance for that short retry (stricter than accept)
 }
 
 export const DEFAULT_CONFIG: AlignConfig = {
@@ -41,6 +49,8 @@ export const DEFAULT_CONFIG: AlignConfig = {
   maxReseekCandidates: 48,
   backwardPenalty: 0.3,
   forwardPenalty: 0.05,
+  tailQueryJamo: 0,
+  tailAccept: 0.3,
 };
 
 export interface AlignResult {
@@ -179,6 +189,12 @@ export class Aligner {
       return { token, moved: true, lost: false, confidence: 1 - norm };
     }
 
+    const tail = this.matchTail(query);
+    if (tail) {
+      this.accept(tail.token, tail.absEnd, now);
+      return { token: tail.token, moved: true, lost: false, confidence: 1 - tail.norm };
+    }
+
     // miss
     this.lostCount++;
     if (this.lostCount >= this.cfg.lostThreshold) {
@@ -195,6 +211,26 @@ export class Aligner {
       lost: this.lostCount >= this.cfg.lostThreshold,
       confidence: Math.max(0, 1 - norm),
     };
+  }
+
+  /**
+   * Second chance for a query whose OLDER part was misheard: match just the
+   * newest jamo, near the cursor. A short query is weaker evidence, so it must
+   * match more cleanly and may only move the cursor forward.
+   */
+  private matchTail(query: string): { token: number; absEnd: number; norm: number } | null {
+    const n = this.cfg.tailQueryJamo;
+    if (n <= 0 || query.length <= n) return null;
+    const { jamo, jamoToToken } = this.script;
+    const tail = query.slice(query.length - n);
+    const start = Math.max(0, this.cursorJamo - this.cfg.back);
+    const end = Math.min(jamo.length, this.cursorJamo + n * 2 + this.cfg.forwardBase);
+    const window = jamo.slice(start, end);
+    const { consumed, dist } = fuzzyMatchEnd(tail, window, this.cursorJamo - start, this.cfg.backwardPenalty, this.cfg.forwardPenalty);
+    const norm = dist / n;
+    const absEnd = start + consumed; // exclusive
+    if (consumed === 0 || norm > this.cfg.tailAccept || absEnd <= this.cursorJamo) return null;
+    return { token: jamoToToken[Math.min(absEnd - 1, jamoToToken.length - 1)], absEnd, norm };
   }
 
   private accept(token: number, absEnd: number, now: number): void {

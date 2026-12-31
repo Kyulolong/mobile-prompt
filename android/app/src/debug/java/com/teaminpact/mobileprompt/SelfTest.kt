@@ -41,7 +41,7 @@ object SelfTest {
             val engine = PromptEngine()
             val tokens = engine.load(
                 script,
-                AlignConfig(minQueryJamo = 6, accept = 0.45, forwardBase = 48, forwardPenalty = 0.15, backwardPenalty = 0.6, reseekAccept = 0.34, lostThreshold = 5, ngramReseek = true),
+                AlignConfig(minQueryJamo = 6, accept = 0.45, forwardBase = 48, forwardPenalty = 0.15, backwardPenalty = 0.6, reseekAccept = 0.34, lostThreshold = 5, tailQueryJamo = 24, tailAccept = 0.35, ngramReseek = true),
                 lang,
             )
             // Simulate the reader skipping a paragraph: drop 9 s of audio at 40 %.

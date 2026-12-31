@@ -44,6 +44,14 @@ final class SpeechEngine: NSObject {
     private var lastPartialPush: CFTimeInterval = 0
     private let partialInterval: CFTimeInterval = 0.2
     private var lastPushedWords: [String] = []
+    /// Newest partial held back by the throttle; delivered when the interval is
+    /// up even if the reader has stopped talking by then.
+    private var pendingWords: [String]?
+    /// Bumped by every partial; lets the "nothing new for a beat" flush notice
+    /// that it is out of date.
+    private var partialCount = 0
+    private let settleInterval: TimeInterval = 0.6
+    private var sessionStartedAt: CFTimeInterval = 0
     /// Consecutive session failures with nothing recognized in between.
     /// `SFSpeechRecognitionTask` can fail instantly and forever (dictation
     /// switched off in Settings is the common one); restarting on every error
@@ -56,6 +64,17 @@ final class SpeechEngine: NSObject {
     /// system won't hand them out. Server recognition often still works, so
     /// fall back once before declaring dictation dead.
     private var forceServerRecognition = false
+
+    /// Wait before starting a new session after one ended with an error, and
+    /// the failure streak that goes with it. A session that lived for a while
+    /// ended normally (the reader paused and the recognizer gave up on the
+    /// silence): counting that as a failure left the app deaf for up to 4 s
+    /// after a pause, and for good after a few of them. Only sessions that die
+    /// at once back off.
+    static func retry(afterStreak streak: Int, sessionAge: TimeInterval) -> (streak: Int, delay: TimeInterval) {
+        guard sessionAge < 1.0 else { return (0, 0) }
+        return (streak + 1, min(0.25 * pow(2, Double(streak)), 4.0))
+    }
 
     static func requestPermission() async -> Bool {
         await withCheckedContinuation { cont in
@@ -145,6 +164,9 @@ final class SpeechEngine: NSObject {
     private func beginSessionLocked() {
         sessionID += 1
         let id = sessionID
+        sessionStartedAt = CACurrentMediaTime()
+        pendingWords = nil
+        lastPushedWords = []
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         req.taskHint = .dictation
@@ -164,25 +186,41 @@ final class SpeechEngine: NSObject {
                 let segments = result.bestTranscription.segments
                 let stable = result.isFinal ? segments[...] : segments.dropLast()
                 let words = stable.suffix(self.tailWords).map(\.substring)
+                let allWords = segments.suffix(self.tailWords).map(\.substring)
                 let isFinal = result.isFinal
                 self.queue.async {
                     guard id == self.sessionID else { return } // stale session
                     self.failureStreak = 0 // recognition is alive
-                    // Skip repeats: an unchanged tail carries no new information.
-                    if !words.isEmpty, words != self.lastPushedWords {
-                        let now = CACurrentMediaTime()
-                        if isFinal || now - self.lastPartialPush >= self.partialInterval {
-                            self.lastPartialPush = now
-                            self.lastPushedWords = words
-                            #if DEBUG
-                            print(String(format: "STT|%.2f|final=%d|%@", now, isFinal ? 1 : 0, words.joined(separator: " ")))
-                            #endif
-                            DispatchQueue.main.async { self.onWords?(words) }
+                    let wait = self.partialInterval - (CACurrentMediaTime() - self.lastPartialPush)
+                    if isFinal || wait <= 0 {
+                        self.deliverLocked(words, isFinal: isFinal)
+                    } else {
+                        let scheduled = self.pendingWords != nil
+                        self.pendingWords = words
+                        if !scheduled {
+                            self.queue.asyncAfter(deadline: .now() + wait) {
+                                guard id == self.sessionID, let held = self.pendingWords else { return }
+                                self.deliverLocked(held, isFinal: false)
+                            }
                         }
                     }
-                    if isFinal { self.restartLocked(ifStill: id) }
+                    if isFinal {
+                        self.restartLocked(ifStill: id)
+                        return
+                    }
+                    // The reader paused: the newest word won't be rewritten any
+                    // more, so stop holding it back.
+                    self.partialCount += 1
+                    let count = self.partialCount
+                    self.queue.asyncAfter(deadline: .now() + self.settleInterval) {
+                        guard id == self.sessionID, count == self.partialCount else { return }
+                        self.deliverLocked(allWords, isFinal: false)
+                    }
                 }
-            } else if let error {
+            }
+            // An error can arrive together with a last partial; the session is
+            // over either way. (A final result has already restarted it.)
+            if let error, result?.isFinal != true {
                 let ns = error as NSError
                 #if DEBUG
                 print("SPX|error|domain=\(ns.domain)|code=\(ns.code)|\(ns.localizedDescription)")
@@ -216,24 +254,43 @@ final class SpeechEngine: NSObject {
                 }
                 self.queue.async {
                     guard id == self.sessionID, self.running else { return } // cancelled/stale
-                    self.failureStreak += 1
+                    let next = Self.retry(afterStreak: self.failureStreak,
+                                          sessionAge: CACurrentMediaTime() - self.sessionStartedAt)
+                    self.failureStreak = next.streak
                     guard self.failureStreak <= self.maxFailureStreak else {
                         self.running = false
                         self.endSessionLocked()
                         self.notify(.error(AppSettings.tr("음성인식을 시작하지 못했어요")))
                         return
                     }
+                    self.endSessionLocked()
+                    guard next.delay > 0 else {
+                        self.beginSessionLocked()
+                        return
+                    }
                     // Exponential backoff so a persistent failure costs a few
                     // retries, not a spin loop.
-                    let delay = min(0.25 * pow(2, Double(self.failureStreak - 1)), 4.0)
-                    self.endSessionLocked()
-                    self.queue.asyncAfter(deadline: .now() + delay) {
+                    self.queue.asyncAfter(deadline: .now() + next.delay) {
                         guard self.running, id == self.sessionID else { return }
                         self.beginSessionLocked()
                     }
                 }
             }
         }
+    }
+
+    /// On `queue`. Hand the latest words to the aligner; repeats carry no new
+    /// information and are skipped.
+    private func deliverLocked(_ words: [String], isFinal: Bool) {
+        pendingWords = nil
+        guard !words.isEmpty, words != lastPushedWords else { return }
+        let now = CACurrentMediaTime()
+        lastPartialPush = now
+        lastPushedWords = words
+        #if DEBUG
+        print(String(format: "STT|%.2f|final=%d|%@", now, isFinal ? 1 : 0, words.joined(separator: " ")))
+        #endif
+        DispatchQueue.main.async { self.onWords?(words) }
     }
 
     private func endSessionLocked() {

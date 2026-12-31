@@ -82,6 +82,8 @@ class PrompterViewModel(app: Application) : AndroidViewModel(app) {
         backwardPenalty = 0.6,
         reseekAccept = 0.34,
         lostThreshold = 5,
+        tailQueryJamo = 24, // a misheard phrase must not freeze the cursor (see matchTail)
+        tailAccept = 0.35,
         // sherpa-onnx's Korean model emits no word spacing, so exact-token
         // re-seek never fires; recover by jamo n-gram voting instead.
         ngramReseek = true,

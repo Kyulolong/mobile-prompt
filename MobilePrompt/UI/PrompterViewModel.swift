@@ -43,6 +43,8 @@ final class PrompterViewModel: ObservableObject {
         "backwardPenalty": 0.6,
         "reseekAccept": 0.34,   // global re-seek must be near-exact
         "lostThreshold": 5,     // pushes are throttled, so "lost" needs more misses
+        "tailQueryJamo": 24,    // a misheard phrase must not freeze the cursor (see matchTail)
+        "tailAccept": 0.35,
     ]
 
     init() {

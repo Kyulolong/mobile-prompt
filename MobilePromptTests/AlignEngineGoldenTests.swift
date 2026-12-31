@@ -56,7 +56,7 @@ final class AlignEngineGoldenTests: XCTestCase {
 
     func testAlignmentMatchesWebEngineStepForStep() throws {
         let golden = try loadGolden()
-        XCTAssertEqual(golden.align.count, 4)
+        XCTAssertEqual(golden.align.count, 5)
         for (i, scenario) in golden.align.enumerated() {
             let engine = try XCTUnwrap(AlignEngine())
             let tokens = engine.load(script: scenario.text, config: scenario.cfg, lang: scenario.lang)
@@ -78,6 +78,34 @@ final class AlignEngineGoldenTests: XCTestCase {
             }
             XCTAssertGreaterThan(moves, 10, "scenario \(i) should actually move the cursor")
         }
+    }
+
+    /// One misheard phrase used to freeze the cursor until it left the query
+    /// window. Twin of TailRetryTest.kt.
+    func testMisheardPhraseDoesNotFreezeTheCursor() throws {
+        let script = "오늘은 제가 직접 만든 앱을 소개해 드릴게요 글자를 일정한 속도로 미는 게 아니라 목소리를 듣고 따라옵니다"
+        let heard = ["커피포트", "페퍼민트", "초코케이크", "푸드코트", "글자를", "일정한", "속도로"]
+        let base: [String: Double] = ["minQueryJamo": 6, "accept": 0.45, "forwardBase": 48, "forwardPenalty": 0.15,
+                                      "backwardPenalty": 0.6, "reseekAccept": 0.34, "lostThreshold": 5]
+        func push(_ config: [String: Double]) throws -> AlignUpdate {
+            let engine = try XCTUnwrap(AlignEngine())
+            _ = engine.load(script: script, config: config)
+            engine.seek(token: 7)
+            return try XCTUnwrap(engine.push(words: heard, nowMs: 1000))
+        }
+        XCTAssertFalse(try push(base).moved)
+        let r = try push(base.merging(["tailQueryJamo": 24, "tailAccept": 0.35]) { $1 })
+        XCTAssertTrue(r.moved)
+        XCTAssertEqual(r.token, 9) // 속도로
+    }
+
+    /// A pause that ends a session is not a failure; only instant deaths back off.
+    func testSpeechRetryBacksOffOnlyForInstantFailures() {
+        XCTAssertEqual(SpeechEngine.retry(afterStreak: 5, sessionAge: 12).streak, 0)
+        XCTAssertEqual(SpeechEngine.retry(afterStreak: 5, sessionAge: 12).delay, 0)
+        XCTAssertEqual(SpeechEngine.retry(afterStreak: 0, sessionAge: 0.01).delay, 0.25)
+        XCTAssertEqual(SpeechEngine.retry(afterStreak: 2, sessionAge: 0.01).streak, 3)
+        XCTAssertEqual(SpeechEngine.retry(afterStreak: 9, sessionAge: 0.01).delay, 4)
     }
 
     func testLanguageDetection() {
