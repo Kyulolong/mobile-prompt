@@ -37,15 +37,17 @@ enum ScriptMarkup {
     /// (including every whitespace character) exactly as written.
     ///
     /// A note opens at a `[` that starts a token and closes at the first `]`;
-    /// the rest of that token is blanked too (`[쉬고].` is all note), and an
-    /// unclosed note ends with its line.
+    /// the rest of that token is blanked too (`[쉬고].` is all note). A `[`
+    /// never closed on its line is ordinary text, so a stray bracket can't
+    /// silence the rest of the line.
     static func engineText(_ script: String) -> String {
         var out = ""
         out.reserveCapacity(script.utf8.count)
         var inNote = false
         var blankRestOfToken = false
         var atTokenStart = true
-        for c in script {
+        for i in script.indices {
+            let c = script[i]
             if isWhitespace(c) {
                 if c.unicodeScalars.contains("\n") { inNote = false }
                 blankRestOfToken = false
@@ -53,7 +55,7 @@ enum ScriptMarkup {
                 out.append(c)
                 continue
             }
-            if atTokenStart, c == "[" { inNote = true }
+            if atTokenStart, c == "[", closesOnLine(script[i...]) { inNote = true }
             atTokenStart = false
             if inNote || blankRestOfToken {
                 if inNote, c == "]" {
@@ -66,6 +68,25 @@ enum ScriptMarkup {
             }
         }
         return out
+    }
+
+    /// Is there a `]` before the end of the line `rest` starts on?
+    private static func closesOnLine(_ rest: Substring) -> Bool {
+        for c in rest {
+            if c == "]" { return true }
+            if c.unicodeScalars.contains("\n") { return false }
+        }
+        return false
+    }
+
+    /// Token-level twin of the check in `engineText`: does the note opening at
+    /// `from` close before a line break?
+    private static func closesOnLine(_ tokens: [DisplayToken], from: Int) -> Bool {
+        for i in from..<tokens.count {
+            if i > from, tokens[i].breakBefore { return false }
+            if tokens[i].raw.contains("]") { return true }
+        }
+        return false
     }
 
     /// The engine's own split: runs of whitespace separate tokens.
@@ -115,7 +136,7 @@ enum ScriptMarkup {
                 inEmph = false
             }
             let raw = out[i].raw
-            if inNote || raw.hasPrefix("[") {
+            if inNote || (raw.hasPrefix("[") && closesOnLine(out, from: i)) {
                 out[i].display = raw
                 out[i].kind = .note
                 inNote = !raw.contains("]")

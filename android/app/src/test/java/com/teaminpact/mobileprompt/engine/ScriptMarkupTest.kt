@@ -18,7 +18,8 @@ class ScriptMarkupTest {
         assertEquals("안녕 [__] 여러분", ScriptMarkup.engineText("안녕 [쉬고] 여러분"))
         assertEquals("[_ __ __] 시작", ScriptMarkup.engineText("[아 잠깐 쉬고] 시작"))
         assertEquals("문장[1] 그대로", ScriptMarkup.engineText("문장[1] 그대로"))
-        assertEquals("[__\n안녕", ScriptMarkup.engineText("[메모\n안녕"))
+        assertEquals("[메모\n안녕", ScriptMarkup.engineText("[메모\n안녕")) // never closed: plain text
+        assertEquals("[메모 그대로\n[__] 안녕", ScriptMarkup.engineText("[메모 그대로\n[쉬고] 안녕"))
         assertEquals("[__]_ 다음", ScriptMarkup.engineText("[쉬고]. 다음"))
         assertEquals("**강조** 유지", ScriptMarkup.engineText("**강조** 유지"))
         assertEquals("[_____] go\r\n[_]", ScriptMarkup.engineText("[pause] go\r\n[x]"))
@@ -27,7 +28,7 @@ class ScriptMarkupTest {
     @Test
     fun tokenCountNeverChangesAndNotesHaveNoJamo() {
         val scripts = listOf(
-            "안녕 [쉬고] 여러분", "[아 잠깐 쉬고] 시작", "문장[1] 그대로", "[메모\n안녕", "[쉬고]. 다음",
+            "안녕 [쉬고] 여러분", "[아 잠깐 쉬고] 시작", "문장[1] 그대로", "[메모\n안녕", "[메모 끝\n[쉬고] 안녕", "[쉬고]. 다음",
             "**강조 문구** 끝", "[pause] go\r\n[x]", "a　[b] c", "**", "****",
         )
         for (script in scripts) {
@@ -55,8 +56,9 @@ class ScriptMarkupTest {
         assertEquals(listOf(TokenKind.NOTE, TokenKind.NOTE, TokenKind.NOTE, TokenKind.PLAIN), applied("[아 잠깐 쉬고] 시작").map { it.kind })
 
         val line = applied("[메모 **굵게** 끝\n다음")
-        assertEquals(listOf(TokenKind.NOTE, TokenKind.NOTE, TokenKind.NOTE, TokenKind.PLAIN), line.map { it.kind })
-        assertEquals("**굵게**", line[1].display) // inside a note nothing is interpreted
+        assertEquals(listOf(TokenKind.PLAIN, TokenKind.EMPHASIS, TokenKind.PLAIN, TokenKind.PLAIN), line.map { it.kind }) // never closed: not a note
+        assertEquals("[메모", line[0].display)
+        assertEquals("**굵게**", applied("[메모 **굵게** 끝]\n다음")[1].display) // inside a note nothing is interpreted
 
         assertEquals(listOf(TokenKind.PLAIN, TokenKind.PLAIN), applied("문장[1] 그대로").map { it.kind })
         assertEquals(listOf(TokenKind.NOTE, TokenKind.PLAIN), applied("[pause] go").map { it.kind })

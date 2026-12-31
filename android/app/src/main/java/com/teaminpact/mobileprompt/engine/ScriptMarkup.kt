@@ -31,15 +31,16 @@ object ScriptMarkup {
      * (including every whitespace character) exactly as written.
      *
      * A note opens at a `[` that starts a token and closes at the first `]`;
-     * the rest of that token is blanked too (`[쉬고].` is all note), and an
-     * unclosed note ends with its line.
+     * the rest of that token is blanked too (`[쉬고].` is all note). A `[`
+     * never closed on its line is ordinary text, so a stray bracket can't
+     * silence the rest of the line.
      */
     fun engineText(script: String): String {
         val out = StringBuilder(script.length)
         var inNote = false
         var blankRestOfToken = false
         var atTokenStart = true
-        for (c in script) {
+        for ((i, c) in script.withIndex()) {
             if (c in WHITESPACE) {
                 if (c == '\n') inNote = false
                 blankRestOfToken = false
@@ -47,7 +48,7 @@ object ScriptMarkup {
                 out.append(c)
                 continue
             }
-            if (atTokenStart && c == '[') inNote = true
+            if (atTokenStart && c == '[' && closesOnLine(script, i)) inNote = true
             atTokenStart = false
             if (inNote || blankRestOfToken) {
                 if (inNote && c == ']') {
@@ -60,6 +61,15 @@ object ScriptMarkup {
             }
         }
         return out.toString()
+    }
+
+    /** Is there a `]` between [from] and the end of that line? */
+    private fun closesOnLine(script: String, from: Int): Boolean {
+        for (i in from until script.length) {
+            if (script[i] == ']') return true
+            if (script[i] == '\n') return false
+        }
+        return false
     }
 
     /** The engine's own split: runs of whitespace separate tokens. */
@@ -111,7 +121,7 @@ object ScriptMarkup {
                 inEmph = false
             }
             val raw = originals[i]
-            if (inNote || raw.startsWith("[")) {
+            if (inNote || (raw.startsWith("[") && closesOnLine(tokens, originals, i))) {
                 out.add(DisplayToken(raw, t.breakBefore, raw, TokenKind.NOTE))
                 inNote = !raw.contains(']')
                 continue
@@ -140,6 +150,15 @@ object ScriptMarkup {
             inEmph = emphAfter
         }
         return out
+    }
+
+    /** Token-level twin of the check in [engineText]: does the note opening at [from] close before a line break? */
+    private fun closesOnLine(tokens: List<DisplayToken>, originals: List<String>, from: Int): Boolean {
+        for (i in from until originals.size) {
+            if (i > from && tokens[i].breakBefore) return false
+            if (']' in originals[i]) return true
+        }
+        return false
     }
 
     /** Start of a closing `**` at the end of the token, allowing trailing punctuation (`강조**,`). */
